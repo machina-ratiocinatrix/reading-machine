@@ -11,43 +11,52 @@ import urllib.error
 from os import environ
 
 
-def respond(messages=None, instructions=None, **kwargs):
+def decode_output(output):
+    # Parse the result
+    text = ''; thoughts = ''
+    for part in output:
+        part_type = part.get('type', None)
+        if part_type == 'message':
+            text = " ".join([chunk['text'] for chunk in part['content'] if chunk['type'] == 'output_text'])
+        elif part_type == 'reasoning':
+            thoughts = " ".join([chunk['text'] for chunk in part['summary'] if chunk['type'] == 'summary_text'])
+    function_calls = [part for part in output if part['type'] == 'function_call']
+    return thoughts, text, function_calls
+
+
+def respond(messages=None, instructions=None, tools=None, **kwargs):
     """ All parameters should be in kwargs, but they are optional
     """
     # The configuration.
-    api_key = environ.get("CHINF_API_KEY", '')
-    default_model = environ.get("CHINF_DEFAULT_MODEL", 'gpt-5.6-luna')
-    api_base = environ.get("CHINF_API_BASE", "https://api.cheaperinference.com/v1")
+    api_key = environ.get('FIREWORKS_API_KEY')
+    api_base = environ.get('FIREWORKS_BASE_URL', 'https://api.fireworks.ai/inference/v1')
+    default_model = environ.get('FIREWORKS_DEFAULT_MODEL', 'accounts/fireworks/models/kimi-k3')
 
-    # Set the mandatory headers
     headers = {
         "Content-Type": "application/json",
-        "Authorization": f"Bearer {api_key}",
-        "X-Api-Key": api_key,
-        "X-CI-Model-Lock": True,
-        "User-Agent": "Name-of-the-Machine"
+        "Authorization": "Bearer " + api_key,
+        "User-Agent": "Reading-Machine"
     }
 
     # Receive the instruction
     instruction = kwargs.get('system_instruction', instructions)
-    first_message = [dict(role='system', content=instruction)] if instruction else []
-
-    # add contents and user text to the first (instruction) message
-    first_message.extend(messages)
-    instruction_and_contents = first_message
 
     # Define the initial payload
     payload = {
         "model":            kwargs.get("model", default_model),
-        "messages":         instruction_and_contents,
-        "max_tokens":       kwargs.get("max_tokens", 132000),
-        "reasoning_effort": kwargs.get("reasoning_effort", "high"),
+        "instructions":     instruction,
+        "input":            messages,
+        "max_output_tokens": kwargs.get("max_tokens", 132000),
+        "reasoning": {
+            "effort": "max",
+            "summary": "detailed"
+        }
     }
-    # Convert
+    # Convert data dictionary to JSON and encode it to bytes
     data_bytes = json.dumps(payload).encode('utf-8')
     # Create the Request object
     req = urllib.request.Request(
-        f'{api_base}/chat/completions',
+        f'{api_base}/responses',
         data=data_bytes,
         headers=headers,
         method="POST")
@@ -57,27 +66,19 @@ def respond(messages=None, instructions=None, **kwargs):
         with urllib.request.urlopen(req, timeout=3000) as response:
             response_data = response.read().decode('utf-8')
             output = json.loads(response_data)
+            thoughts, text, function_calls = decode_output(output.get('output', {}))
 
     except urllib.error.HTTPError as e:
         # Handle HTTP errors (e.g., 401 Unauthorized, 400 Bad Request)
         error_info = e.read().decode('utf-8', errors='ignore')
         print(f"HTTP Error {e.code}: {e.reason}")
         print(f"Error Details: {error_info}")
-        output = {}
+        return '', ''
 
     except urllib.error.URLError as e:
         # Handle network/connection errors
         print(f"Failed to reach the server: {e.reason}")
-        output = {}
-    # Discern what we got
-    choice = output.get('choices', [])
-    if choice:
-        message = choice[0]['message']
-        thoughts = message.get('reasoning') or message.get('reasoning_content') or ''
-        text = message.get('content', '')
-    else:
-        thoughts = ''
-        text = ''
+        return '', ''
 
     return thoughts, text
 
